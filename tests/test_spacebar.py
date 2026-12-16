@@ -121,8 +121,10 @@ class Workflow(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.read())["owner"], "U1")
         await self.send("U1", "?resolve", True)
         self.assertEqual((await self.read())["status"], "CLOSED")
-        self.assertIn("resolved by <@U1>", self.public_update()["text"])
-        self.assertIn("public_reopen", str(self.public_update()))
+        self.assertIn(
+            "<@U1> has marked this as resolved", self.latest_public_reply()["text"]
+        )
+        self.assertIn("public_reopen", str(self.latest_public_reply()))
         await self.send("U0", "More help")
         self.assertIn("public_resolve", str(self.public_update()))
         self.assertEqual((await self.read())["status"], "IN_PROGRESS")
@@ -409,6 +411,13 @@ class Workflow(unittest.IsolatedAsyncioTestCase):
             },
         )
 
+    def latest_public_reply(self):
+        return next(
+            c.kwargs
+            for c in reversed(self.client.chat_postMessage.await_args_list)
+            if c.kwargs["channel"] == "C1"
+        )
+
     def public_update(self):
         return next(
             c.kwargs
@@ -435,23 +444,37 @@ class Workflow(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             self.client.reactions_remove.await_args.kwargs["name"], "cat-think"
         )
-        update = self.public_update()
-        self.assertEqual(update["ts"], "p" + self.ts)
-        self.assertIn("resolved by <@U0>", update["text"])
-        self.assertEqual(update["blocks"][0]["text"]["type"], "mrkdwn")
+        self.assertFalse(
+            any(
+                c.kwargs["channel"] == "C1"
+                for c in self.client.chat_update.await_args_list
+            )
+        )
+        reply = self.latest_public_reply()
+        self.assertEqual(reply["thread_ts"], self.ts)
+        self.assertFalse(reply["unfurl_links"])
+        self.assertIn("<@U0> has marked this as resolved", reply["text"])
+        self.assertEqual(reply["blocks"][0]["text"]["type"], "mrkdwn")
+        self.assertTrue(reply["blocks"][0]["text"]["verbatim"])
+        self.assertNotIn("#", reply["text"])
+        self.assertEqual(reply["blocks"][0]["text"]["text"], reply["text"])
         self.assertIn(
-            "reply here or click Reopen ticket", update["blocks"][0]["text"]["text"]
+            "Reply here or click Re-open thread", reply["blocks"][0]["text"]["text"]
         )
         self.assertEqual(
-            update["blocks"][-1]["elements"][0]["text"]["text"], "Reopen ticket"
+            reply["blocks"][-1]["elements"][0]["text"]["text"], "Re-open thread"
         )
-        self.assertIn("public_reopen", str(update))
-        self.assertNotIn("public_resolve", str(update))
+        self.assertIn("public_reopen", str(reply))
+        self.assertNotIn("public_resolve", str(reply))
         await self.click("U0", "reopen")
         self.assertEqual(
             self.client.reactions_remove.await_args.kwargs["name"], "white_check_mark"
         )
+        self.client.chat_postMessage.reset_mock()
         await self.click("U1", "resolve")
+        self.assertIn(
+            "<@U1> has marked this as resolved", self.latest_public_reply()["text"]
+        )
         self.assertEqual((await self.read())["status"], "CLOSED")
         await self.send("U0", "?reopen")
         self.assertEqual((await self.read())["status"], "OPEN")

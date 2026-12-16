@@ -257,11 +257,10 @@ def transition(state, owner, action, actor, target=None):
     return ("IN_PROGRESS" if owner else "OPEN"), owner
 
 
-def resolution_text(tid, actor):
+def resolution_text(actor):
     return (
-        f"✅ Spacebar ticket #{tid} has been resolved by <@{actor}>.\n\n"
-        "If you still need help, reply here or click Reopen ticket below. "
-        "A helper will follow up in this thread to help resolve your issue."
+        f"<@{actor}> has marked this as resolved. "
+        "Still need help? Reply here or click Re-open thread and a helper will follow up."
     )
 
 
@@ -293,7 +292,7 @@ async def change(tid, key, actor, action, arg="", *, expected=None):
             "participant": (
                 "Reopened. A helper can continue here." if reopened else None
             ),
-            "resolve": resolution_text(tid, actor),
+            "resolve": resolution_text(actor),
             "followup": "Do you still need help? Reply here to let us know.",
             "remind": "This question still needs a response.",
             "escalate": "Escalated for helper attention.",
@@ -573,12 +572,17 @@ def public_blocks(e):
             },
         ]
     choices = (
-        [("reopen", "Reopen ticket")]
+        [("reopen", "Re-open thread")]
         if action == "resolve"
         else [("resolve", "Resolve")]
     )
     if action == "resolve":
-        blocks = [{"type": "section", "text": {"type": "mrkdwn", "text": text}}]
+        blocks = [
+            {
+                "type": "section",
+                "text": {"type": "mrkdwn", "text": text, "verbatim": True},
+            }
+        ]
     if action == "ai":
         choices.append(("human", "I still need help"))
     blocks.append(
@@ -625,21 +629,10 @@ async def refresh_public_controls(db, e):
     updated = False
     for row in rows:
         original = json.loads(row["body"])
-        closed = e["status"] == "CLOSED"
         text = original["text"]
-        if closed:
-            text = resolution_text(e["ticket"], e["actor"])
-            blocks = public_blocks({**e, "action": "resolve", "outbound": text})
-            if row["action"] == "ai":
-                answer = original["text"].removesuffix(
-                    "\n\nDid that resolve your question?"
-                )
-                blocks.insert(0, section(answer))
-                text = f"{answer}\n\n{text}"
-        else:
-            blocks = public_blocks(
-                {"ticket": e["ticket"], "action": row["action"], "outbound": text}
-            )
+        blocks = public_blocks(
+            {"ticket": e["ticket"], "action": row["action"], "outbound": text}
+        )
         try:
             await client.chat_update(
                 channel=public, ts=original["ts"], text=text, blocks=blocks
@@ -657,11 +650,12 @@ async def send_outbound(db, e):
     internal = action in ("remind", "escalate", "human")
     if action == "participant":
         action = "reopen"
+    # Older queued resolutions can contain a ticket number Slack parses as a channel.
+    if action == "resolve":
+        e = {**e, "outbound": resolution_text(e["actor"])}
     data = {"text": e["outbound"], "blocks": public_blocks({**e, "action": action})}
-    if action in ("resolve", "reopen"):
-        if await refresh_public_controls(db, e):
-            return
-        # Compatibility with older tickets where only the status post was tracked.
+    # Each resolution belongs at the end of the thread. Only reuse it on reopen.
+    if action == "reopen":
         existing = await db.fetchval(
             'SELECT ts FROM "BotMessage" WHERE "ticketId"=$1 AND "channelId"=$2 ORDER BY id DESC LIMIT 1',
             e["ticket"],
@@ -674,6 +668,9 @@ async def send_outbound(db, e):
             except SlackApiError as exc:
                 if exc.response.get("error") != "message_not_found":
                     raise
+        # Older tickets may have been closed by editing the acknowledgment.
+        if await refresh_public_controls(db, e):
+            return
     if action == "reply":
         identity = await reply_identity(e["actor"])
         if identity:
