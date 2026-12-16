@@ -98,6 +98,13 @@ class Workflow(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((reply["channel"], reply["thread_ts"]), ("C1", self.ts))
         self.assertIn(f"#{self.tid}", reply["text"])
         self.assertIn("https://example.org/faq", reply["text"])
+        self.assertTrue(reply["unfurl_links"])
+        self.assertTrue(reply["unfurl_media"])
+        with patch.object(self.s, "faq_preview", "Approved FAQ excerpt"):
+            blocks = self.s.public_blocks(
+                {"action": "create", "ticket": self.tid, "outbound": reply["text"]}
+            )
+            self.assertIn("Approved FAQ excerpt", str(blocks))
         self.assertEqual(card["channel"], "C2")
         await self.send("U1", "?tag Travel")
         self.assertEqual((await self.read())["category"], "Travel")
@@ -119,9 +126,10 @@ class Workflow(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.read())["owner"], "U1")
         await self.send("U1", "?resolve", True)
         self.assertEqual((await self.read())["status"], "CLOSED")
-        self.assertIn("public_reopen", str(self.public_update()))
+        self.assertIn("public_reopen", str(self.public_notice()))
         await self.send("U0", "More help")
-        self.assertIn("public_resolve", str(self.public_update()))
+        self.assertIn("open again", self.public_notice()["text"])
+        self.assertIn("public_resolve", str(self.public_notice()))
         self.assertEqual((await self.read())["status"], "IN_PROGRESS")
         await self.jobs.summary()
         await self.bot.home("U1", True)
@@ -406,10 +414,10 @@ class Workflow(unittest.IsolatedAsyncioTestCase):
             },
         )
 
-    def public_update(self):
+    def public_notice(self):
         return next(
             c.kwargs
-            for c in reversed(self.client.chat_update.await_args_list)
+            for c in reversed(self.client.chat_postMessage.await_args_list)
             if c.kwargs["channel"] == "C1"
         )
 
@@ -418,9 +426,8 @@ class Workflow(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             initial["blocks"][-1]["elements"][0]["text"]["text"], "Resolve"
         )
-        self.assertEqual(
-            self.client.reactions_add.await_args.kwargs["name"],
-            "hourglass_flowing_sand",
+        self.client.reactions_add.assert_awaited_once_with(
+            channel="C1", timestamp=self.ts, name="cat-think"
         )
         await self.click("U3", "resolve")
         self.assertEqual((await self.read())["status"], "OPEN")
@@ -429,18 +436,30 @@ class Workflow(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             self.client.reactions_add.await_args.kwargs["name"], "white_check_mark"
         )
-        update = self.public_update()
-        self.assertEqual(update["ts"], "p" + self.ts)
-        self.assertIn("Resolved", update["text"])
+        self.client.reactions_remove.assert_any_await(
+            channel="C1", timestamp=self.ts, name="cat-think"
+        )
+        self.client.reactions_add.reset_mock()
+        update = self.public_notice()
+        self.assertEqual(update["thread_ts"], self.ts)
+        self.assertIn("resolved by <@U0>", update["text"])
+        self.assertIn("reply here", update["text"])
+        self.assertFalse(update["unfurl_links"])
         self.assertIn("public_reopen", str(update))
         self.assertNotIn("public_resolve", str(update))
         await self.click("U0", "reopen")
+        self.client.reactions_add.assert_any_await(
+            channel="C1", timestamp=self.ts, name="cat-think"
+        )
+        self.assertIn("open again", self.public_notice()["text"])
         self.assertEqual(
             self.client.reactions_remove.await_args.kwargs["name"], "white_check_mark"
         )
         await self.click("U1", "resolve")
         self.assertEqual((await self.read())["status"], "CLOSED")
+        self.assertIn("resolved by <@U1>", self.public_notice()["text"])
         await self.send("U0", "?reopen")
+        self.assertIn("open again", self.public_notice()["text"])
         self.assertEqual((await self.read())["status"], "OPEN")
 
     async def test_public_ai_and_handoff(self):
@@ -531,8 +550,8 @@ class Workflow(unittest.IsolatedAsyncioTestCase):
             await task
         self.client.chat_postMessage.reset_mock()
         await self.send("U1", "?reopen")
-        self.client.chat_postMessage.assert_not_awaited()
-        self.assertTrue(
+        self.client.chat_postMessage.assert_awaited_once()
+        self.assertFalse(
             any(
                 c.kwargs["channel"] == "C1"
                 for c in self.client.chat_update.await_args_list

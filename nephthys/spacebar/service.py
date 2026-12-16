@@ -1,7 +1,6 @@
 """Spacebar transitions. Serialize updates on the original Nephthys ticket."""
 
 import asyncio
-import json
 import logging
 import os
 import re
@@ -29,6 +28,7 @@ public = env.slack_help_channel
 private = env.slack_ticket_channel
 admins = set(os.getenv("SPACEBAR_ADMINS", "").replace(",", " ").split())
 configured_faq = os.getenv("SPACEBAR_FAQ", "").strip()
+faq_preview = os.getenv("SPACEBAR_FAQ_PREVIEW", "").strip()
 faq = configured_faq or "Please ask your Spacebar question in the help channel."
 labels = {
     "OPEN": "Open",
@@ -278,14 +278,19 @@ async def change(tid, key, actor, action, arg="", *, expected=None):
                 raise Invalid("Unknown category.")
         answer = action in ("answer", "reply")
         reopened = t["status"] in terminal and state not in terminal
+        reopen_notice = (
+            "This ticket is open again. A helper will reply here soon. "
+            "Feel free to add any new details while you wait."
+        )
         outbound = {
             "reply": arg,
             "human": "The participant requested a human reply. Please respond in the public thread.",
-            "reopen": "Reopened. A helper can continue here.",
-            "participant": "Reopened. A helper can continue here."
-            if reopened
-            else None,
-            "resolve": "Resolved. Reply here if you still need help.",
+            "reopen": reopen_notice,
+            "participant": reopen_notice if reopened else None,
+            "resolve": (
+                f"✅ This ticket has been resolved by <@{actor}>. "
+                "If you still need help, reply here or click *Reopen ticket* below."
+            ),
             "followup": "Do you still need help? Reply here to let us know.",
             "remind": "This question still needs a response.",
             "escalate": "Escalated for helper attention.",
@@ -513,9 +518,9 @@ async def sync_if_needed(tid, t):
 async def sync_reaction(t):
     resolved = t["status"] == "CLOSED"
     add, remove = (
-        ("white_check_mark", "hourglass_flowing_sand")
+        ("white_check_mark", "cat-think")
         if resolved
-        else ("hourglass_flowing_sand", "white_check_mark")
+        else ("cat-think", "white_check_mark")
     )
 
     async def react(method, name, expected):
@@ -562,13 +567,15 @@ def public_blocks(e):
                 },
             },
         ]
+        if faq_preview:
+            blocks.append(section(faq_preview))
     choices = (
         [("reopen", "Reopen ticket")]
         if action == "resolve"
         else [("resolve", "Resolve")]
     )
     if action == "resolve":
-        blocks = [section(f"✅ Resolved · Spacebar ticket #{e['ticket']}")]
+        blocks = [{"type": "section", "text": {"type": "mrkdwn", "text": text}}]
     if action == "ai":
         choices.append(("human", "I still need help"))
     blocks.append(
@@ -606,69 +613,17 @@ async def reply_identity(uid) -> dict:
     return {}
 
 
-async def refresh_public_controls(db, e):
-    # Keep both the acknowledgment and optional AI answer in sync.
-    rows = await db.fetch(
-        "SELECT action, body FROM support_event WHERE ticket=$1 AND action IN ('create','ai') AND body IS NOT NULL",
-        e["ticket"],
-    )
-    updated = False
-    for row in rows:
-        original = json.loads(row["body"])
-        closed = e["status"] == "CLOSED"
-        text = original["text"]
-        if row["action"] == "ai":
-            blocks = public_blocks(
-                {"ticket": e["ticket"], "action": "ai", "outbound": text}
-            )
-            if closed:
-                blocks = [
-                    section(text.removesuffix("\n\nDid that resolve your question?")),
-                    section("✅ Resolved"),
-                ]
-        elif closed:
-            text = f"✅ Resolved · Spacebar ticket #{e['ticket']}"
-            blocks = public_blocks(
-                {"ticket": e["ticket"], "action": "resolve", "outbound": text}
-            )
-        else:
-            blocks = public_blocks(
-                {"ticket": e["ticket"], "action": "create", "outbound": text}
-            )
-        try:
-            await client.chat_update(
-                channel=public, ts=original["ts"], text=text, blocks=blocks
-            )
-            if row["action"] == "create":
-                updated = True
-        except SlackApiError as exc:
-            if exc.response.get("error") != "message_not_found":
-                raise
-    return updated
-
-
-async def send_outbound(db, e):
+async def send_outbound(e):
     action = e["action"]
     internal = action in ("remind", "escalate", "human")
     if action == "participant":
         action = "reopen"
     data = {"text": e["outbound"], "blocks": public_blocks({**e, "action": action})}
-    if action in ("resolve", "reopen"):
-        if await refresh_public_controls(db, e):
-            return
-        # Compatibility with older tickets where only the status post was tracked.
-        existing = await db.fetchval(
-            'SELECT ts FROM "BotMessage" WHERE "ticketId"=$1 AND "channelId"=$2 ORDER BY id DESC LIMIT 1',
-            e["ticket"],
-            public,
-        )
-        if existing:
-            try:
-                await client.chat_update(channel=public, ts=existing, **data)
-                return
-            except SlackApiError as exc:
-                if exc.response.get("error") != "message_not_found":
-                    raise
+    preview = (
+        action == "create"
+        and configured_faq.startswith("https://")
+        and not any(c.isspace() for c in configured_faq)
+    )
     if action == "reply":
         identity = await reply_identity(e["actor"])
         if identity:
@@ -684,27 +639,14 @@ async def send_outbound(db, e):
                     },
                 }
             ]
-    result = await client.chat_postMessage(
+    await client.chat_postMessage(
         channel=private if internal else public,
         thread_ts=e["ticketTs"] if internal else e["msgTs"],
-        mrkdwn=False,
-        unfurl_links=False,
-        unfurl_media=False,
+        mrkdwn=preview or action == "resolve",
+        unfurl_links=preview,
+        unfurl_media=preview,
         **data,
     )
-    if action in ("create", "ai"):
-        await db.execute(
-            "UPDATE support_event SET body=$2 WHERE event_key=$1",
-            e["event_key"],
-            json.dumps({"ts": result["ts"], "text": e["outbound"]}),
-        )
-    if action in ("resolve", "reopen"):
-        await db.execute(
-            'INSERT INTO "BotMessage" ("ticketId","channelId",ts) VALUES($1,$2,$3)',
-            e["ticket"],
-            public,
-            result["ts"],
-        )
 
 
 async def flush(tid):
@@ -720,7 +662,7 @@ async def flush(tid):
                     e["event_key"],
                 )
                 continue
-            await send_outbound(db, e)
+            await send_outbound(e)
             await db.execute(
                 "UPDATE support_event SET outbound=NULL WHERE event_key=$1",
                 e["event_key"],
