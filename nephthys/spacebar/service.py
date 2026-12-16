@@ -513,9 +513,9 @@ async def sync_if_needed(tid, t):
 async def sync_reaction(t):
     resolved = t["status"] == "CLOSED"
     add, remove = (
-        ("white_check_mark", "hourglass_flowing_sand")
+        ("white_check_mark", "cat-think")
         if resolved
-        else ("hourglass_flowing_sand", "white_check_mark")
+        else ("cat-think", "white_check_mark")
     )
 
     async def react(method, name, expected):
@@ -534,10 +534,21 @@ async def sync_reaction(t):
     if all(
         await asyncio.gather(
             react(client.reactions_add, add, "already_reacted"),
+            # Clear the previous status icon on older tickets.
+            react(client.reactions_remove, "hourglass_flowing_sand", "no_reaction"),
             react(client.reactions_remove, remove, "no_reaction"),
         )
     ):
         remember(_reactions, t["id"], resolved)
+
+
+def has_faq_link(action):
+    return (
+        action == "create"
+        and configured_faq.startswith("https://")
+        and not any(c.isspace() for c in configured_faq)
+        and len(configured_faq) <= 2000
+    )
 
 
 def public_blocks(e):
@@ -546,12 +557,7 @@ def public_blocks(e):
     if action not in ("create", "resolve", "reopen", "ai"):
         return None
     blocks = [section(text)]
-    if (
-        action == "create"
-        and configured_faq.startswith("https://")
-        and not any(c.isspace() for c in configured_faq)
-        and len(configured_faq) <= 2000
-    ):
+    if has_faq_link(action):
         blocks = [
             section(text.split("\n\nSpacebar FAQ:")[0]),
             {
@@ -684,12 +690,13 @@ async def send_outbound(db, e):
                     },
                 }
             ]
+    preview = has_faq_link(action)
     result = await client.chat_postMessage(
         channel=private if internal else public,
         thread_ts=e["ticketTs"] if internal else e["msgTs"],
         mrkdwn=False,
-        unfurl_links=False,
-        unfurl_media=False,
+        unfurl_links=preview,
+        unfurl_media=preview,
         **data,
     )
     if action in ("create", "ai"):

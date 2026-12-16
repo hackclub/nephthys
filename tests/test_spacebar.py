@@ -98,6 +98,8 @@ class Workflow(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((reply["channel"], reply["thread_ts"]), ("C1", self.ts))
         self.assertIn(f"#{self.tid}", reply["text"])
         self.assertIn("https://example.org/faq", reply["text"])
+        self.assertTrue(reply["unfurl_links"])
+        self.assertTrue(reply["unfurl_media"])
         self.assertEqual(card["channel"], "C2")
         await self.send("U1", "?tag Travel")
         self.assertEqual((await self.read())["category"], "Travel")
@@ -420,7 +422,7 @@ class Workflow(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(
             self.client.reactions_add.await_args.kwargs["name"],
-            "hourglass_flowing_sand",
+            "cat-think",
         )
         await self.click("U3", "resolve")
         self.assertEqual((await self.read())["status"], "OPEN")
@@ -428,6 +430,9 @@ class Workflow(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.read())["status"], "CLOSED")
         self.assertEqual(
             self.client.reactions_add.await_args.kwargs["name"], "white_check_mark"
+        )
+        self.assertEqual(
+            self.client.reactions_remove.await_args.kwargs["name"], "cat-think"
         )
         update = self.public_update()
         self.assertEqual(update["ts"], "p" + self.ts)
