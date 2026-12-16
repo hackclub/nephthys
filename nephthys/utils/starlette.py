@@ -13,6 +13,7 @@ from starlette.staticfiles import StaticFiles
 from starlette_exporter import PrometheusMiddleware
 
 from nephthys.__main__ import main
+from nephthys.__main__ import slack_app
 from nephthys.api.auth import InvalidAPIKeyError
 from nephthys.api.lobby.hack_club_auth import authorize
 from nephthys.api.lobby.hack_club_auth import log_in
@@ -29,7 +30,6 @@ from nephthys.api.tickets import tickets_list
 from nephthys.api.user import user_stats
 from nephthys.utils.env import env
 from nephthys.utils.env import STATIC_DIR
-from nephthys.utils.slack import app as slack_app
 
 req_handler = AsyncSlackRequestHandler(slack_app)
 
@@ -121,6 +121,15 @@ app = Starlette(
     ],
     lifespan=main,
 )
+
+if env.program == "spacebar":
+    app = Starlette(
+        routes=[
+            Route("/slack/events", endpoint, methods=["POST"]),
+            Route("/health", health),
+        ],
+        lifespan=main,
+    )
 
 if env.hca:
     # required for HCA OAuth2

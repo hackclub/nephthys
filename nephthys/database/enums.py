@@ -6,6 +6,9 @@ from nephthys.database.postgres_enum import create_postgres_enum_type
 class TicketStatus(StrEnum):
     OPEN = "OPEN"
     IN_PROGRESS = "IN_PROGRESS"
+    PENDING = "PENDING"
+    ESCALATED = "ESCALATED"
+    STALE = "STALE"
     CLOSED = "CLOSED"
 
 

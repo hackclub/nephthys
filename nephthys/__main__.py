@@ -20,7 +20,11 @@ from nephthys.utils.env import env
 from nephthys.utils.logging import parse_level_name
 from nephthys.utils.logging import send_heartbeat
 from nephthys.utils.logging import setup_otel_logging
-from nephthys.utils.slack import app as slack_app
+
+if env.program == "spacebar":
+    from nephthys.spacebar.bot import app as slack_app
+else:
+    from nephthys.utils.slack import app as slack_app
 from piccolo_conf import DB
 
 load_dotenv()
@@ -54,32 +58,38 @@ async def main(_app: Starlette):
         await DB.start_connection_pool()
 
         scheduler = AsyncIOScheduler(timezone="Europe/London")
-        if env.daily_summary:
-            scheduler.add_job(send_daily_stats, "cron", hour=0, minute=0)
+        if env.program == "spacebar":
+            from nephthys.spacebar.jobs import configure
 
-        scheduler.add_job(
-            send_fulfillment_reminder,
-            "cron",
-            hour=14,
-            minute=0,
-            day_of_week="mon-fri",
-            timezone="Europe/London",
-        )
-
-        if env.stale_ticket_days:
-            scheduler.add_job(
-                close_stale_tickets,
-                "interval",
-                hours=1,
-                max_instances=1,
-                next_run_time=datetime.now(),
-            )
+            await configure(scheduler)
         else:
-            logging.debug("Stale ticket closing has not been configured")
+            if env.daily_summary:
+                scheduler.add_job(send_daily_stats, "cron", hour=0, minute=0)
+
+            scheduler.add_job(
+                send_fulfillment_reminder,
+                "cron",
+                hour=14,
+                minute=0,
+                day_of_week="mon-fri",
+                timezone="Europe/London",
+            )
+
+            if env.stale_ticket_days:
+                scheduler.add_job(
+                    close_stale_tickets,
+                    "interval",
+                    hours=1,
+                    max_instances=1,
+                    next_run_time=datetime.now(),
+                )
+            else:
+                logging.debug("Stale ticket closing has not been configured")
         scheduler.start()
 
         delete_msg_task = asyncio.create_task(process_queue())
-        await update_helpers()
+        if env.program != "spacebar":
+            await update_helpers()
         handler = None
         if env.slack_app_token:
             if env.environment == "production":

@@ -13,5 +13,5 @@ else
   echo "[entrypoint/WARN] NOT running migrations"
 fi
 
-echo "[entrypoint/INFO] Starting Nephthys"
+echo "[entrypoint/INFO] Starting support bot"
 exec nephthys
