@@ -209,6 +209,11 @@ async def assist(t, action):
     return response or "AI unavailable. Please review the thread manually."
 
 
+@app.action("public_resolved")
+async def resolved_status(ack):
+    await ack()
+
+
 @app.action(re.compile("^public_(resolve|reopen|human)$"))
 async def public_button(ack, body):
     await ack()

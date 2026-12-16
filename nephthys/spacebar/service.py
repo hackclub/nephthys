@@ -554,7 +554,7 @@ def has_faq_link(action):
     )
 
 
-def public_blocks(e):
+def public_blocks(e, *, closed=False):
     action = e["action"]
     text = e["outbound"]
     if action not in ("create", "resolve", "reopen", "ai"):
@@ -583,7 +583,9 @@ def public_blocks(e):
                 "text": {"type": "mrkdwn", "text": text, "verbatim": True},
             }
         ]
-    if action == "ai":
+    if closed:
+        choices = [("resolved", "Resolved")]
+    elif action == "ai":
         choices.append(("human", "I still need help"))
     blocks.append(
         {
@@ -620,7 +622,7 @@ async def reply_identity(uid) -> dict:
     return {}
 
 
-async def refresh_public_controls(db, e):
+async def refresh_public_controls(db, e, *, closed):
     # Keep both the acknowledgment and optional AI answer in sync.
     rows = await db.fetch(
         "SELECT action, body FROM support_event WHERE ticket=$1 AND action IN ('create','ai') AND body IS NOT NULL",
@@ -631,7 +633,8 @@ async def refresh_public_controls(db, e):
         original = json.loads(row["body"])
         text = original["text"]
         blocks = public_blocks(
-            {"ticket": e["ticket"], "action": row["action"], "outbound": text}
+            {"ticket": e["ticket"], "action": row["action"], "outbound": text},
+            closed=closed,
         )
         try:
             await client.chat_update(
@@ -652,10 +655,15 @@ async def send_outbound(db, e):
         action = "reopen"
     # Older queued resolutions can contain a ticket number Slack parses as a channel.
     if action == "resolve":
+        await refresh_public_controls(db, e, closed=True)
         e = {**e, "outbound": resolution_text(e["actor"])}
     data = {"text": e["outbound"], "blocks": public_blocks({**e, "action": action})}
     # Each resolution belongs at the end of the thread. Only reuse it on reopen.
     if action == "reopen":
+        restored = await refresh_public_controls(db, e, closed=False)
+        if restored:
+            # Keep the Resolve button on the original message only.
+            data["blocks"] = [section(e["outbound"])]
         existing = await db.fetchval(
             'SELECT ts FROM "BotMessage" WHERE "ticketId"=$1 AND "channelId"=$2 ORDER BY id DESC LIMIT 1',
             e["ticket"],
@@ -669,7 +677,7 @@ async def send_outbound(db, e):
                 if exc.response.get("error") != "message_not_found":
                     raise
         # Older tickets may have been closed by editing the acknowledgment.
-        if await refresh_public_controls(db, e):
+        if restored:
             return
     if action == "reply":
         identity = await reply_identity(e["actor"])
