@@ -1,8 +1,10 @@
 import asyncio
 import logging
 import re
+from .home import HOME_VIEW
 
 from slack_bolt.async_app import AsyncApp
+from slack_sdk.errors import SlackApiError
 
 from nephthys.spacebar import service as s
 from nephthys.utils.ai import complete
@@ -423,12 +425,19 @@ async def open_thread(ack, body):
         await home(body["user"]["id"], False)
 
 
-@app.event("app_home_opened")
-async def opened(event):
-    await home(event["user"], event["user"] in await s.members())
-
-
 @app.event("member_left_channel")
 async def left(event):
     if event["channel"] == s.private:
         await home(event["user"], False)
+
+@app.event("app_home_opened")
+async def handle_home_opened(event, client, logger):
+    if event.get("tab") != "home":
+        return
+
+    await client.views_publish(
+            user_id=event["user"],
+            view=HOME_VIEW
+    )
+    logger.info("Home tab published!")
+       
