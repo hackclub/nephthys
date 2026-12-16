@@ -121,6 +121,7 @@ class Workflow(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.read())["owner"], "U1")
         await self.send("U1", "?resolve", True)
         self.assertEqual((await self.read())["status"], "CLOSED")
+        self.assertIn("resolved by <@U1>", self.public_update()["text"])
         self.assertIn("public_reopen", str(self.public_update()))
         await self.send("U0", "More help")
         self.assertIn("public_resolve", str(self.public_update()))
@@ -436,7 +437,14 @@ class Workflow(unittest.IsolatedAsyncioTestCase):
         )
         update = self.public_update()
         self.assertEqual(update["ts"], "p" + self.ts)
-        self.assertIn("Resolved", update["text"])
+        self.assertIn("resolved by <@U0>", update["text"])
+        self.assertEqual(update["blocks"][0]["text"]["type"], "mrkdwn")
+        self.assertIn(
+            "reply here or click Reopen ticket", update["blocks"][0]["text"]["text"]
+        )
+        self.assertEqual(
+            update["blocks"][-1]["elements"][0]["text"]["text"], "Reopen ticket"
+        )
         self.assertIn("public_reopen", str(update))
         self.assertNotIn("public_resolve", str(update))
         await self.click("U0", "reopen")
