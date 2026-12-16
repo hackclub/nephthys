@@ -1,161 +1,76 @@
-from typing import Any
-from typing import Literal
-from typing import NotRequired
-from typing import TypedDict
+"""Bounded Hack Club AI requests shared by all support workflows."""
 
-import httpx2
-import openai.resources
+import asyncio
+import logging
+import time
+
 from openai import AsyncOpenAI
+from openai import OpenAIError
+from openai import RateLimitError
+from prometheus_client import Counter
 
+from nephthys.utils.env import env
 from nephthys.utils.env import get_environ
 
-type StructuredGuidance = str | dict[str, Any] | list[Any]
+AI_TOKENS = Counter(
+    "nephthys_ai_tokens_total",
+    "Number of tokens used for AI requests",
+    ["task", "type", "model"],
+)
 
 
-class NoulCriteria(TypedDict):
-    true: StructuredGuidance
-    false: StructuredGuidance
-
-
-class NoulQuestion(TypedDict):
-    type: Literal["noul"]
-    instructions: StructuredGuidance
-    criteria: NotRequired[NoulCriteria]
-
-
-class ChoiceQuestion(TypedDict):
-    type: Literal["choice"]
-    instructions: StructuredGuidance
-    criteria: dict[str, StructuredGuidance | None]
-
-
-class ScoreQuestion(TypedDict):
-    type: Literal["score"]
-    instructions: StructuredGuidance
-    criteria: list[StructuredGuidance]
-
-
-type DecisionQuestion = NoulQuestion | ChoiceQuestion | ScoreQuestion
-
-
-class NoulAnswer(TypedDict):
-    type: Literal["noul"]
-    noul: float
-
-
-class ChoiceAnswer(TypedDict):
-    type: Literal["choice"]
-    choice: str
-    confidence: NotRequired[float]
-    probabilities: NotRequired[dict[str, float]]
-
-
-class ScoreAnswer(TypedDict):
-    type: Literal["score"]
-    score: float
-    confidence: NotRequired[float]
-    legend: NotRequired[dict[str, StructuredGuidance]]
-    probabilities: NotRequired[dict[str, float]]
-
-
-type DecisionAnswer = NoulAnswer | ChoiceAnswer | ScoreAnswer
-
-
-class DecisionsUsage(TypedDict):
-    input_tokens: int
-    output_tokens: int
-    cost: NotRequired[float]
-
-
-class DecisionsResponse(TypedDict):
-    model: str
-    answers: dict[str, DecisionAnswer]
-    usage: DecisionsUsage
-    id: NotRequired[str]
-    provider: NotRequired[str]
-
-
-class AIClient:
-    """Base AI client class
-
-    All AI clients must be able to provide an OpenAI async chat interface"""
-
-    def __init__(self, client: AsyncOpenAI):
-        self.openai_client = client
-
-    @property
-    def chat(self) -> openai.resources.AsyncChat:
-        return self.openai_client.chat
-
-
-class OpenRouterClient(AIClient):
-    def __init__(
-        self,
-        api_key: str,
-        base_url: str = "https://openrouter.ai/api/v1",
-        referrer_title: str | None = None,
-        referrer_url: str | None = None,
-    ):
-        headers = {}
-        if referrer_title:
-            headers["X-OpenRouter-Title"] = referrer_title
-        if referrer_url:
-            headers["HTTP-Referer"] = referrer_url
-        openai_client = AsyncOpenAI(
-            api_key=api_key,
-            base_url=base_url,
-            default_headers=headers,
-        )
-        super().__init__(openai_client)
-        self.base_url = base_url
-        self.api_key = api_key
-        self.referrer_url = referrer_url
-        self.referrer_title = referrer_title
-        self.http_client = httpx2.AsyncClient(
-            base_url=httpx2.URL(base_url).copy_with(path="/"),
-            headers={"Authorization": f"Bearer {api_key}", **headers},
-        )
-
-    async def decisions(
-        self,
-        model: str,
-        state: str | dict | list,
-        questions: dict[str, DecisionQuestion],
-    ) -> DecisionsResponse:
-        """Calls a Typesafe-System-One-style decisions endpoint.
-
-        Raises a `HTTPStatusError` on API error."""
-        response = await self.http_client.post(
-            "/api/alpha/decisions",
-            json={"model": model, "state": state, "questions": questions},
-        )
-        response.raise_for_status()
-        data: DecisionsResponse = response.json()
-        return data
-
-
-def get_ai_client_from_environment() -> AIClient | None:
-    generic_api_key = get_environ("AI_API_KEY")
-    generic_base_url = get_environ("AI_BASE_URL")
-    hcai_api_key = get_environ("HACK_CLUB_AI_API_KEY")
-    hcai_base_url = get_environ(
-        "HACK_CLUB_AI_BASE_URL", "https://ai.hackclub.com/proxy/v1"
+def get_ai_client_from_environment() -> AsyncOpenAI | None:
+    key = (get_environ("AI_API_KEY") or "").strip()
+    if not key:
+        return None
+    return AsyncOpenAI(
+        api_key=key,
+        base_url=get_environ("AI_BASE_URL") or "https://ai.hackclub.com/proxy/v1",
+        timeout=8,
+        max_retries=0,
     )
-    openrouter_api_key = get_environ("OPENROUTER_API_KEY")
-    openrouter_base_url = get_environ(
-        "OPENROUTER_BASE_URL", "https://openrouter.ai/api/v1"
-    )
-    if openrouter_api_key:
-        return OpenRouterClient(
-            api_key=openrouter_api_key, base_url=openrouter_base_url
+
+
+ai_client = get_ai_client_from_environment()
+_retry_at = 0.0
+
+
+async def complete(
+    client: AsyncOpenAI | None, task: str, system: str, text: str
+) -> str | None:
+    global _retry_at
+    if not client or time.monotonic() < _retry_at:
+        return None
+    try:
+        async with asyncio.timeout(10):
+            response = await client.chat.completions.create(
+                model=env.ai_model,
+                messages=[
+                    {"role": "system", "content": system},
+                    {"role": "user", "content": text},
+                ],
+            )
+        if not response.choices:
+            return None
+        if response.usage:
+            for kind, count in (
+                ("input", response.usage.prompt_tokens),
+                ("output", response.usage.completion_tokens),
+            ):
+                if count:
+                    AI_TOKENS.labels(task=task, type=kind, model=env.ai_model).inc(
+                        count
+                    )
+        return (response.choices[0].message.content or "").strip() or None
+    except RateLimitError as exc:
+        delay = exc.response.headers.get("retry-after", "")
+        seconds = (
+            int(delay)
+            if delay.isascii() and delay.isdigit() and len(delay) < 10
+            else 60
         )
-    if hcai_api_key:
-        return AIClient(AsyncOpenAI(api_key=hcai_api_key, base_url=hcai_base_url))
-    if generic_api_key:
-        if not generic_base_url:
-            raise ValueError("AI_BASE_URL must be set if AI_API_KEY is set")
-        return AIClient(AsyncOpenAI(api_key=generic_api_key, base_url=generic_base_url))
+        _retry_at = max(_retry_at, time.monotonic() + max(1, seconds))
+        logging.warning("Hack Club AI rate limited. Pausing AI requests.")
+    except (OpenAIError, TimeoutError, AttributeError, TypeError, ValueError) as exc:
+        logging.warning("AI %s unavailable (%s)", task, type(exc).__name__)
     return None
-
-
-ai_client: AIClient | None = get_ai_client_from_environment()

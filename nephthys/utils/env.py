@@ -97,12 +97,7 @@ class Environment:
         self.slack_app_token = os.environ.get("SLACK_APP_TOKEN")
 
         self.uptime_url = os.environ.get("UPTIME_URL")
-        self.ai_title_model = os.environ.get(
-            "AI_TITLE_MODEL", "deepseek/deepseek-v4.1-flash"
-        )
-        self.ai_category_model = os.environ.get(
-            "AI_CATEGORY_MODEL", "typesafe/jev-1.13"
-        )
+        self.ai_model = os.environ.get("AI_MODEL") or "google/gemini-2.5-flash"
 
         self.otel_logs_url = os.environ.get("OTEL_EXPORTER_OTLP_LOGS_ENDPOINT")
         self.otel_service_name = os.environ.get("OTEL_SERVICE_NAME", "nephthys")
@@ -154,6 +149,24 @@ class Environment:
         else:
             self.stale_ticket_days = None
 
+        if self.program == "spacebar":
+            self.slack_bts_channel = self.slack_ticket_channel
+            self.slack_user_token = ""
+            self.slack_maintainer_id = os.getenv("SLACK_MAINTAINER_ID", "")
+            self.slack_heartbeat_channel = None
+            if (
+                not self.slack_signing_secret
+                or self.slack_signing_secret == "unset"
+                or not self.slack_bot_token
+            ):
+                raise ValueError("Set Slack credentials")
+            if (
+                not self.slack_help_channel
+                or not self.slack_ticket_channel
+                or self.slack_help_channel == self.slack_ticket_channel
+            ):
+                raise ValueError("Configure distinct public and private channels")
+
         unset = [key for key, value in self.__dict__.items() if value == "unset"]
 
         if unset:
@@ -163,7 +176,7 @@ class Environment:
         valid_programs = [
             program.program_snake_case for program in transcript_instances
         ]
-        if self.program not in valid_programs:
+        if self.program != "spacebar" and self.program not in valid_programs:
             raise ValueError(
                 f"Invalid PROGRAM environment variable: {self.program}. "
                 f"Must be one of {valid_programs}"
