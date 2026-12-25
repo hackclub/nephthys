@@ -1,10 +1,3 @@
-"""Checks run once on startup, so that misconfiguration shows up straight away
-instead of as a Bolt error the first time the bot needs something.
-
-Only invalid Slack tokens stop startup. Everything else is logged, so that a
-deployment which currently works keeps working.
-"""
-
 import logging
 
 from openai import AuthenticationError
@@ -16,6 +9,12 @@ from nephthys.utils.env import env
 
 
 async def run_startup_checks():
+    """Surfaces misconfiguration straight away, instead of as a Bolt error the
+    first time the bot needs something.
+
+    Only invalid Slack tokens stop startup. Everything else is logged, so that a
+    deployment which currently works keeps working.
+    """
     bot_user_id = await check_token("SLACK_BOT_TOKEN", env.slack_bot_token)
     user_id = await check_token("SLACK_USER_TOKEN", env.slack_user_token)
     await check_user_token_is_admin()
