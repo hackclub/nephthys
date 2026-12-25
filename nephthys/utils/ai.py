@@ -80,6 +80,9 @@ class AIClient:
 
     All AI clients must be able to provide an OpenAI async chat interface"""
 
+    # A GET endpoint, relative to the base URL, used to check the API key
+    key_check_path = "/models"
+
     def __init__(self, client: AsyncOpenAI):
         self.openai_client = client
 
@@ -87,8 +90,21 @@ class AIClient:
     def chat(self) -> openai.resources.AsyncChat:
         return self.openai_client.chat
 
+    async def check_api_key(self) -> None:
+        """Raises an `openai.APIError` if the key can't be verified."""
+        client = self.openai_client.with_options(timeout=10, max_retries=0)
+        await client.get(self.key_check_path, cast_to=object)
+
+
+class HackClubAIClient(AIClient):
+    # /models is public on Hack Club AI, so it would accept any key
+    key_check_path = "/stats"
+
 
 class OpenRouterClient(AIClient):
+    # /models is public on OpenRouter, so it would accept any key
+    key_check_path = "/key"
+
     def __init__(
         self,
         api_key: str,
@@ -150,7 +166,9 @@ def get_ai_client_from_environment() -> AIClient | None:
             api_key=openrouter_api_key, base_url=openrouter_base_url
         )
     if hcai_api_key:
-        return AIClient(AsyncOpenAI(api_key=hcai_api_key, base_url=hcai_base_url))
+        return HackClubAIClient(
+            AsyncOpenAI(api_key=hcai_api_key, base_url=hcai_base_url)
+        )
     if generic_api_key:
         if not generic_base_url:
             raise ValueError("AI_BASE_URL must be set if AI_API_KEY is set")
