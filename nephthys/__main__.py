@@ -21,6 +21,7 @@ from nephthys.utils.logging import parse_level_name
 from nephthys.utils.logging import send_heartbeat
 from nephthys.utils.logging import setup_otel_logging
 from nephthys.utils.slack import app as slack_app
+from nephthys.utils.startup_checks import run_startup_checks
 from piccolo_conf import DB
 
 load_dotenv()
@@ -47,6 +48,7 @@ matplotlib.use("agg")
 
 @contextlib.asynccontextmanager
 async def main(_app: Starlette):
+    await run_startup_checks()
     await send_heartbeat(":neodog_nom_verified: Bot is online!")
 
     async with ClientSession() as session:
