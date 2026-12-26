@@ -1,6 +1,9 @@
-import matplotlib.pyplot as plt
-import numpy as np
-from numpy.typing import NDArray
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from numpy.typing import NDArray
 
 
 def generate_stacked_bar_chart(
@@ -13,6 +16,12 @@ def generate_stacked_bar_chart(
     colours: list[str],
     x_axis_label: str = "X",
 ):
+    import matplotlib
+
+    matplotlib.use("agg")
+    import matplotlib.pyplot as plt
+    import numpy as np
+
     fig, ax = plt.subplots()
     bottom = np.zeros(len(x))
 

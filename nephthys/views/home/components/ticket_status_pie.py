@@ -1,17 +1,13 @@
 from datetime import datetime
 from datetime import timedelta
 from datetime import timezone
-from io import BytesIO
 
-import matplotlib.pyplot as plt
-import numpy as np
 from blockkit import Image
 
 from nephthys.database.enums import TicketStatus
 from nephthys.database.tables import Ticket
 from nephthys.utils.bucky import upload_file
 from nephthys.utils.env import env
-from nephthys.utils.graphs.pie import generate_pie_chart
 from nephthys.utils.performance import perf_timer
 from nephthys.utils.time import is_day
 
@@ -65,27 +61,15 @@ async def generate_ticket_status_pie_image(
         if not y:
             return None
 
-        b = BytesIO()
-        y = np.array(y)
-        fig = generate_pie_chart(
+        from nephthys.utils.graphs.pie import render_pie_chart_png
+
+        return render_pie_chart_png(
             y=y,
             labels=labels,
             colours=colours,
             text_colour=text_colour,
             bg_colour=bg_colour,
         )
-    async with perf_timer("Saving pie chart to buffer"):
-        fig.savefig(
-            b,
-            bbox_inches="tight",
-            pad_inches=0.1,
-            transparent=False,
-            dpi=300,
-            format="png",
-        )
-        plt.close(fig)
-
-    return b.getvalue()
 
 
 async def ticket_status_pie_chart_component(tz: timezone | None = None):
