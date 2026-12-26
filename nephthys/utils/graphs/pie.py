@@ -26,7 +26,7 @@ def render_pie_chart_png(
     text_colour: str,
     bg_colour: str,
 ) -> bytes:
-    """Render a simple pie chart to PNG bytes without loading matplotlib."""
+    """Render a simple pie chart to PNG bytes."""
     total = float(sum(y))
     if total <= 0:
         raise ValueError("Cannot render a pie chart without positive values")
@@ -41,7 +41,7 @@ def render_pie_chart_png(
     label_font = ImageFont.load_default(size=34)
     percentage_font = ImageFont.load_default(size=25)
 
-    # Match matplotlib's default start angle (140 degrees, counter-clockwise).
+    # Keep the existing chart layout: 140 degrees, counter-clockwise.
     current_angle = 140.0
     for value, colour, label in zip(y, colours, labels):
         span = float(value) / total * 360.0
