@@ -20,13 +20,9 @@ async def generate_ticket_status_pie_image(
     """Generates a pie chart showing percentages of open/closed/in progress
     tickets over the last 7 days, renders it as a PNG and returns it as bytes."""
     is_daytime = is_day(tz) if tz else True
-
-    if is_daytime:
-        text_colour = "black"
-        bg_colour = "white"
-    else:
-        text_colour = "white"
-        bg_colour = "#181A1E"
+    text_colour, bg_colour = (
+        ("black", "white") if is_daytime else ("white", "#181A1E")
+    )
 
     now = datetime.now(timezone.utc)
     one_week_ago = now - timedelta(days=LAST_DAYS)
@@ -41,35 +37,20 @@ async def generate_ticket_status_pie_image(
         )
         open_tickets = await Ticket.count().where(Ticket.status == TicketStatus.OPEN)
 
-    y = [recently_closed_tickets, in_progress_tickets, open_tickets]
-    labels = ["Closed", "In Progress", "Open"]
-    colours = [
-        "#80EF80",
-        "#FFEE8C",
-        "#FF746C",
+    slices = [
+        (recently_closed_tickets, "Closed", "#80EF80"),
+        (in_progress_tickets, "In Progress", "#FFEE8C"),
+        (open_tickets, "Open", "#FF746C"),
     ]
 
     async with perf_timer("Building pie chart"):
-        for count in range(
-            len(y) - 1, -1, -1
-        ):  # iterate in reverse so that indexes are not affected
-            if y[count] == 0:
-                del y[count]
-                del labels[count]
-                del colours[count]
-
-        if not y:
+        slices = [item for item in slices if item[0] > 0]
+        if not slices:
             return None
 
         from nephthys.utils.graphs.pie import render_pie_chart_png
 
-        return render_pie_chart_png(
-            y=y,
-            labels=labels,
-            colours=colours,
-            text_colour=text_colour,
-            bg_colour=bg_colour,
-        )
+        return render_pie_chart_png(slices, text_colour, bg_colour)
 
 
 async def ticket_status_pie_chart_component(tz: timezone | None = None):

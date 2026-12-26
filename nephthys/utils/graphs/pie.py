@@ -12,22 +12,13 @@ WIDTH = 1200
 HEIGHT = 900
 
 
-def _polar(
-    cx: float, cy: float, radius: float, angle_deg: float
-) -> tuple[float, float]:
-    theta = math.radians(angle_deg)
-    return cx + radius * math.cos(theta), cy - radius * math.sin(theta)
-
-
 def render_pie_chart_png(
-    y: Sequence[int | float],
-    labels: Sequence[str],
-    colours: Sequence[str],
+    slices: Sequence[tuple[int | float, str, str]],
     text_colour: str,
     bg_colour: str,
 ) -> bytes:
     """Render a simple pie chart to PNG bytes."""
-    total = float(sum(y))
+    total = float(sum(value for value, _, _ in slices))
     if total <= 0:
         raise ValueError("Cannot render a pie chart without positive values")
 
@@ -39,42 +30,35 @@ def render_pie_chart_png(
     radius = min(WIDTH, HEIGHT) * 0.38
     bbox = (cx - radius, cy - radius, cx + radius, cy + radius)
     label_font = ImageFont.load_default(size=34)
-    percentage_font = ImageFont.load_default(size=25)
+    percentage_font = ImageFont.load_default(size=34)
 
-    # Keep the existing chart layout: 140 degrees, counter-clockwise.
-    current_angle = 140.0
-    for value, colour, label in zip(y, colours, labels):
+    # 220 degrees clockwise in Pillow is the same position as the old 140 degree start.
+    angle = 220.0
+    for value, label, colour in slices:
         span = float(value) / total * 360.0
         if span <= 0:
             continue
-        end_angle = current_angle + span
-        if span >= 360.0 - 1e-6:
-            draw.ellipse(bbox, fill=colour)
-        else:
-            # Pillow measures angles clockwise from 3 o'clock, so the arc runs
-            # from the equivalent of the matplotlib end angle to the start.
-            pil_start = (360.0 - end_angle) % 360.0
-            pil_end = (360.0 - current_angle) % 360.0
-            draw.pieslice(bbox, start=pil_start, end=pil_end, fill=colour)
+        start = angle - span
+        draw.pieslice(bbox, start=start, end=angle, fill=colour)
 
-        middle_angle = current_angle + span / 2.0
-        percentage_x, percentage_y = _polar(cx, cy, radius * 0.60, middle_angle)
+        middle = math.radians(start + span / 2)
+        cos_middle = math.cos(middle)
+        sin_middle = math.sin(middle)
         draw.text(
-            (percentage_x, percentage_y),
+            (cx + radius * 0.60 * cos_middle, cy + radius * 0.60 * sin_middle),
             f"{float(value) / total * 100:.1f}%",
             fill="black",
             font=percentage_font,
             anchor="mm",
         )
-        label_x, label_y = _polar(cx, cy, radius * 1.16, middle_angle)
         draw.text(
-            (label_x, label_y),
+            (cx + radius * 1.25 * cos_middle, cy + radius * 1.25 * sin_middle),
             label,
             fill=text_colour,
             font=label_font,
             anchor="mm",
         )
-        current_angle = end_angle
+        angle = start
 
     buffer = io.BytesIO()
     image.save(buffer, format="PNG")
