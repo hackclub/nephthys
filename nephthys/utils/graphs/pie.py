@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import io
-import math
 from collections.abc import Sequence
+from math import cos
+from math import radians
+from math import sin
 
 from PIL import Image
 from PIL import ImageDraw
@@ -18,6 +20,7 @@ def render_pie_chart_png(
     bg_colour: str,
 ) -> bytes:
     """Render a simple pie chart to PNG bytes."""
+    # Ported from matplotlib code to Pillow code by DeepSeek for lower RAM usage
     total = float(sum(value for value, _, _ in slices))
     if total <= 0:
         raise ValueError("Cannot render a pie chart without positive values")
@@ -32,7 +35,7 @@ def render_pie_chart_png(
     label_font = ImageFont.load_default(size=34)
     percentage_font = ImageFont.load_default(size=34)
 
-    # 220 degrees clockwise in Pillow is the same position as the old 140 degree start.
+    # Start the pie chart at 220 degrees clockwise
     angle = 220.0
     for value, label, colour in slices:
         span = float(value) / total * 360.0
@@ -41,9 +44,9 @@ def render_pie_chart_png(
         start = angle - span
         draw.pieslice(bbox, start=start, end=angle, fill=colour)
 
-        middle = math.radians(start + span / 2)
-        cos_middle = math.cos(middle)
-        sin_middle = math.sin(middle)
+        middle = radians(start + span / 2)
+        cos_middle = cos(middle)
+        sin_middle = sin(middle)
         draw.text(
             (cx + radius * 0.60 * cos_middle, cy + radius * 0.60 * sin_middle),
             f"{float(value) / total * 100:.1f}%",
