@@ -40,6 +40,7 @@ logging.getLogger().handlers = [stderr_logger]
 if env.otel_logs_url:
     setup_otel_logging()
 
+
 @contextlib.asynccontextmanager
 async def main(_app: Starlette):
     await send_heartbeat(":neodog_nom_verified: Bot is online!")

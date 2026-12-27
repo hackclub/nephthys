@@ -20,9 +20,7 @@ async def generate_ticket_status_pie_image(
     """Generates a pie chart showing percentages of open/closed/in progress
     tickets over the last 7 days, renders it as a PNG and returns it as bytes."""
     is_daytime = is_day(tz) if tz else True
-    text_colour, bg_colour = (
-        ("black", "white") if is_daytime else ("white", "#181A1E")
-    )
+    text_colour, bg_colour = ("black", "white") if is_daytime else ("white", "#181A1E")
 
     now = datetime.now(timezone.utc)
     one_week_ago = now - timedelta(days=LAST_DAYS)
