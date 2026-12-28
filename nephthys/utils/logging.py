@@ -4,13 +4,6 @@ from os import environ
 from os import uname
 from uuid import uuid4
 
-from opentelemetry._logs import set_logger_provider
-from opentelemetry.exporter.otlp.proto.http._log_exporter import OTLPLogExporter
-from opentelemetry.sdk._logs import LoggerProvider
-from opentelemetry.sdk._logs import LoggingHandler
-from opentelemetry.sdk._logs.export import BatchLogRecordProcessor
-from opentelemetry.sdk.resources import Resource
-
 from nephthys.utils.env import env
 
 
@@ -43,6 +36,13 @@ def parse_level_name(level_name: str | int) -> int:
 
 def setup_otel_logging():
     """Set up OpenTelemetry logging, using env vars for configuration."""
+    from opentelemetry._logs import set_logger_provider
+    from opentelemetry.exporter.otlp.proto.http._log_exporter import OTLPLogExporter
+    from opentelemetry.sdk._logs import LoggerProvider
+    from opentelemetry.sdk._logs import LoggingHandler
+    from opentelemetry.sdk._logs.export import BatchLogRecordProcessor
+    from opentelemetry.sdk.resources import Resource
+
     resource_attributes = {
         "service.name": env.otel_service_name,
         "service.instance.id": uuid4().hex,
