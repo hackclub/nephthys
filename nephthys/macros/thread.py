@@ -35,14 +35,14 @@ class Thread(Macro):
             return
 
         # If the ticket was already closed, now we just need to remove any reactions
-        try:
-            reactions = ["thinking_face", "white_check_mark"]
-            for reaction in reactions:
+        reactions = ["thinking_face", "white_check_mark", "hourglass_flowing_sand"]
+        for reaction in reactions:
+            try:
                 await env.slack_client.reactions_remove(
                     channel=env.slack_help_channel,
                     timestamp=ticket.msg_ts,
                     name=reaction,
                 )
-        except SlackApiError as e:
-            if e.response["error"] != "no_reaction":
-                raise e
+            except SlackApiError as e:
+                if e.response.get("error") != "no_reaction":
+                    raise e

@@ -68,7 +68,9 @@ async def handle_message_sent_to_channel(event: dict[str, Any], client: AsyncWeb
     )
 
 
-async def handle_message_in_thread(event: dict[str, Any], db_user: User | None):
+async def handle_message_in_thread(
+    event: dict[str, Any], db_user: User | None, client: AsyncWebClient
+):
     """Handle a message sent in a help thread.
 
     - If the message starts with "?" (and is from a helper), run the corresponding macro.
@@ -117,6 +119,7 @@ async def handle_message_in_thread(event: dict[str, Any], db_user: User | None):
         logging.info(
             f"Assigning ticket ticket_id={ticket_message.id} to helper user_id={db_user.id}"
         )
+        is_open = ticket_message.status == TicketStatus.OPEN
         await Ticket.update(
             {
                 Ticket.assigned_to: db_user.id,
@@ -128,6 +131,22 @@ async def handle_message_in_thread(event: dict[str, Any], db_user: User | None):
                 ),
             }
         ).where(Ticket.msg_ts == event["thread_ts"])
+
+        if is_open:
+            try:
+                await client.reactions_add(
+                    channel=env.slack_help_channel,
+                    name="hourglass_flowing_sand",
+                    timestamp=event["thread_ts"],  # top level ticket message ts
+                )
+            except SlackApiError as e:
+                if e.response.get("error") not in {
+                    "already_reacted",
+                    "message_not_found",
+                }:
+                    logging.error(
+                        f"Failed to add in progress reaction to ticket with ts {event['thread_ts']}: {e.response.get('error')}"
+                    )
 
 
 async def handle_new_question(
@@ -361,7 +380,7 @@ async def on_message(event: dict[str, Any], client: AsyncWebClient):
             await handle_message_sent_to_channel(event, client)
 
     if event.get("thread_ts"):
-        await handle_message_in_thread(event, db_user)
+        await handle_message_in_thread(event, db_user, client)
         return
 
     await handle_new_question(event, client, db_user)
