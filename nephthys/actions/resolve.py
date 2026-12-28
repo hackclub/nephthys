@@ -147,9 +147,22 @@ async def resolve(
             timestamp=ts,
         )
     except SlackApiError as e:
-        logging.error(
-            f"Failed to remove thinking reaction from ticket with ts {ts}: {e.response['error']}"
+        if e.response.get("error") != "no_reaction":
+            logging.error(
+                f"Failed to remove thinking reaction from ticket with ts {ts}: {e.response.get('error')}"
+            )
+
+    try:
+        await client.reactions_remove(
+            channel=env.slack_help_channel,
+            name="hourglass_flowing_sand",
+            timestamp=ts,
         )
+    except SlackApiError as e:
+        if e.response.get("error") != "no_reaction":
+            logging.error(
+                f"Failed to remove in progress reaction from ticket with ts {ts}: {e.response.get('error')}"
+            )
 
     if await env.workspace_admin_available():
         await add_thread_to_delete_queue(
