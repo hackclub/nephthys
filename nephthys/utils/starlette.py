@@ -14,13 +14,6 @@ from starlette_exporter import PrometheusMiddleware
 
 from nephthys.__main__ import main
 from nephthys.api.auth import InvalidAPIKeyError
-from nephthys.api.lobby.hack_club_auth import authorize
-from nephthys.api.lobby.hack_club_auth import log_in
-from nephthys.api.lobby.hack_club_auth import log_out
-from nephthys.api.lobby.lobby import api_keys
-from nephthys.api.lobby.lobby import create_api_key
-from nephthys.api.lobby.lobby import delete_api_key
-from nephthys.api.lobby.lobby import lobby
 from nephthys.api.stats import stats
 from nephthys.api.stats_range import stats_range
 from nephthys.api.stats_v2 import stats_v2
@@ -73,6 +66,57 @@ async def lobby_fallback(req: Request):
     return Response(SORRY, status_code=501)
 
 
+HCA_NOT_CONFIGURED = (
+    "Hack Club Auth integration is not configured on this Nephthys instance"
+)
+
+
+async def hca_not_configured(req: Request):
+    return Response(HCA_NOT_CONFIGURED, status_code=500)
+
+
+async def authorize(req: Request):
+    from nephthys.api.lobby.hack_club_auth import authorize as handler
+
+    return await handler(req)
+
+
+async def log_in(req: Request):
+    from nephthys.api.lobby.hack_club_auth import log_in as handler
+
+    return await handler(req)
+
+
+async def log_out(req: Request):
+    from nephthys.api.lobby.hack_club_auth import log_out as handler
+
+    return await handler(req)
+
+
+async def lobby(req: Request):
+    from nephthys.api.lobby.lobby import lobby as handler
+
+    return await handler(req)
+
+
+async def api_keys(req: Request):
+    from nephthys.api.lobby.lobby import api_keys as handler
+
+    return await handler(req)
+
+
+async def create_api_key(req: Request):
+    from nephthys.api.lobby.lobby import create_api_key as handler
+
+    return await handler(req)
+
+
+async def delete_api_key(req: Request):
+    from nephthys.api.lobby.lobby import delete_api_key as handler
+
+    return await handler(req)
+
+
 async def root(req: Request):
     return RedirectResponse(url="https://github.com/hackclub/nephthys")
 
@@ -115,7 +159,11 @@ app = Starlette(
         Route(path="/api/ticket", endpoint=ticket_info, methods=["GET"]),
         Route(path="/health", endpoint=health, methods=["GET"]),
         Route(path="/metrics", endpoint=metrics, methods=["GET"]),
-        Route(path="/oauth/callback", endpoint=authorize, methods=["GET"]),
+        Route(
+            path="/oauth/callback",
+            endpoint=authorize if env.hca else hca_not_configured,
+            methods=["GET"],
+        ),
         Mount("/public", app=StaticFiles(directory=STATIC_DIR), name="static"),
         lobby_submount,
     ],
