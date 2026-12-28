@@ -1,7 +1,18 @@
 from dataclasses import dataclass
 from datetime import datetime
-from statistics import fmean
+from typing import cast
 from typing import TypedDict
+
+from piccolo.columns import Column
+from piccolo.columns import DoublePrecision
+from piccolo.custom_types import Combinable
+from piccolo.query.functions import Avg
+from piccolo.query.functions import Case
+from piccolo.query.functions import Cast
+from piccolo.query.functions import Count
+from piccolo.query.functions import Extract
+from piccolo.query.functions import When
+from piccolo.querystring import QueryString
 
 from nephthys.database.enums import TicketStatus
 from nephthys.database.tables import Ticket
@@ -57,83 +68,53 @@ class OverallStatsResult:
         }
 
 
-def calculate_hang_times(
-    tickets: list[Ticket], include_closed_tickets: bool
-) -> list[float]:
-    hang_times = []
-    for tkt in tickets:
-        if not include_closed_tickets and tkt.status == TicketStatus.CLOSED:
-            continue
-        if not tkt.assigned_at:
-            continue
-        hang_times.append((tkt.assigned_at - tkt.created_at).total_seconds() / 60)
-    return hang_times
+def in_range(column: Column, start: datetime, end: datetime) -> Combinable:
+    return (column >= start) & (column < end)
 
 
-def calculate_resolution_times(tickets: list[Ticket]) -> list[float]:
-    resolution_times = []
-    for tkt in tickets:
-        if not tkt.closed_at:
-            continue
-        resolution_times.append((tkt.closed_at - tkt.created_at).total_seconds() / 60)
-    return resolution_times
+def minutes_between(end: Column, start: Column) -> QueryString:
+    # Piccolo can't subtract two timestamp columns directly, so use its
+    # composable expression class for the interval and native Extract for epoch.
+    return Extract(QueryString("{} - {}", end, start), "epoch") / 60.0
 
 
-async def calculate_overall_stats() -> OverallStatsResult:
-    tickets = await Ticket.objects() or []
+def count_if(condition: Combinable, alias: str) -> QueryString:
+    # Count's type signature only allows a Column, but it accepts any
+    # QueryString at runtime, including a Case expression.
+    case = cast(Column, Case(When(condition, then=1)))
+    return Count(case).as_alias(alias)
 
+
+def avg_if(expression: QueryString, condition: Combinable, alias: str) -> QueryString:
+    return Cast(
+        Avg(Case(When(condition, then=expression))), DoublePrecision()
+    ).as_alias(alias)
+
+
+async def helpers_leaderboard(
+    closed_conditions: Combinable | None = None,
+) -> list[LeaderboardEntry]:
     helpers = await User.objects().where(User.helper.eq(True))
-    helpers_leaderboard: list[LeaderboardEntry] = []
-    for user in helpers:
-        # FIXME: This is an n+1 query that we should get rid of at some point
-        closed_count = await Ticket.count().where(Ticket.closed_by == user.id)
-        if closed_count > 0:
-            helpers_leaderboard.append({"user": user, "count": closed_count})
-    helpers_leaderboard.sort(key=lambda entry: entry["count"], reverse=True)
+    if not helpers:
+        return []
 
-    total_open = len([t for t in tickets if t.status == TicketStatus.OPEN])
-    total_in_progress = len(
-        [t for t in tickets if t.status == TicketStatus.IN_PROGRESS]
-    )
-    total_closed = len([t for t in tickets if t.status == TicketStatus.CLOSED])
-    total = len(tickets)
+    conditions = Ticket.closed_by.is_not_null()
+    if closed_conditions is not None:
+        conditions = conditions & closed_conditions
 
-    hang_times_unresolved = calculate_hang_times(tickets, include_closed_tickets=False)
-    hang_times_all = calculate_hang_times(tickets, include_closed_tickets=True)
-    resolution_times = calculate_resolution_times(tickets)
-
-    oldest_unanswered_tickets = await get_unanswered_tickets()
-    oldest_unanswered_ticket = (
-        oldest_unanswered_tickets[0] if oldest_unanswered_tickets else None
+    closed_rows = await (
+        Ticket.select(Ticket.closed_by.as_alias("user_id"), Count().as_alias("count"))
+        .where(conditions)
+        .group_by(Ticket.closed_by)
     )
-    now = datetime.now().astimezone()
-    oldest_unanswered_ticket_info = (
-        OldestUnansweredTicket(
-            id=oldest_unanswered_ticket.id,
-            created_at=oldest_unanswered_ticket.created_at.isoformat(),
-            age_minutes=(now - oldest_unanswered_ticket.created_at).total_seconds()
-            / 60,
-            link=get_question_message_link(oldest_unanswered_ticket),
-        )
-        if oldest_unanswered_ticket
-        else None
-    )
-
-    return OverallStatsResult(
-        tickets_total=total,
-        tickets_open=total_open,
-        tickets_closed=total_closed,
-        tickets_in_progress=total_in_progress,
-        helpers_leaderboard=helpers_leaderboard,
-        mean_hang_time_minutes_unresolved=(
-            fmean(hang_times_unresolved) if hang_times_unresolved else None
-        ),
-        mean_hang_time_minutes_all=fmean(hang_times_all) if hang_times_all else None,
-        mean_resolution_time_minutes=(
-            fmean(resolution_times) if resolution_times else None
-        ),
-        oldest_unanswered_ticket=oldest_unanswered_ticket_info,
-    )
+    counts_by_id = {row["user_id"]: int(row["count"]) for row in closed_rows}
+    leaderboard: list[LeaderboardEntry] = [
+        {"user": user, "count": counts_by_id[user.id]}
+        for user in helpers
+        if counts_by_id.get(user.id, 0) > 0
+    ]
+    leaderboard.sort(key=lambda entry: entry["count"], reverse=True)
+    return leaderboard
 
 
 @dataclass
@@ -181,84 +162,137 @@ class DailyStatsResult:
         }
 
 
+async def calculate_overall_stats() -> OverallStatsResult:
+    hang_minutes = minutes_between(Ticket.assigned_at, Ticket.created_at)
+    resolution_minutes = minutes_between(Ticket.closed_at, Ticket.created_at)
+
+    rows = await Ticket.select(
+        Count().as_alias("tickets_total"),
+        count_if(Ticket.status == TicketStatus.OPEN, "tickets_open"),
+        count_if(Ticket.status == TicketStatus.CLOSED, "tickets_closed"),
+        count_if(Ticket.status == TicketStatus.IN_PROGRESS, "tickets_in_progress"),
+        avg_if(
+            hang_minutes,
+            (Ticket.status != TicketStatus.CLOSED) & Ticket.assigned_at.is_not_null(),
+            "mean_hang_time_minutes_unresolved",
+        ),
+        avg_if(
+            hang_minutes,
+            Ticket.assigned_at.is_not_null(),
+            "mean_hang_time_minutes_all",
+        ),
+        avg_if(
+            resolution_minutes,
+            Ticket.closed_at.is_not_null(),
+            "mean_resolution_time_minutes",
+        ),
+    )
+    overall = rows[0]
+
+    leaderboard = await helpers_leaderboard()
+
+    oldest_unanswered_tickets = await get_unanswered_tickets(limit=1)
+    oldest_unanswered_ticket = (
+        oldest_unanswered_tickets[0] if oldest_unanswered_tickets else None
+    )
+    now = datetime.now().astimezone()
+    oldest_unanswered_ticket_info = (
+        OldestUnansweredTicket(
+            id=oldest_unanswered_ticket.id,
+            created_at=oldest_unanswered_ticket.created_at.isoformat(),
+            age_minutes=(now - oldest_unanswered_ticket.created_at).total_seconds()
+            / 60,
+            link=get_question_message_link(oldest_unanswered_ticket),
+        )
+        if oldest_unanswered_ticket
+        else None
+    )
+
+    return OverallStatsResult(
+        tickets_total=int(overall["tickets_total"]),
+        tickets_open=int(overall["tickets_open"]),
+        tickets_closed=int(overall["tickets_closed"]),
+        tickets_in_progress=int(overall["tickets_in_progress"]),
+        helpers_leaderboard=leaderboard,
+        mean_hang_time_minutes_unresolved=overall["mean_hang_time_minutes_unresolved"],
+        mean_hang_time_minutes_all=overall["mean_hang_time_minutes_all"],
+        mean_resolution_time_minutes=overall["mean_resolution_time_minutes"],
+        oldest_unanswered_ticket=oldest_unanswered_ticket_info,
+    )
+
+
 async def calculate_daily_stats(
     start_time: datetime, end_time: datetime
 ) -> DailyStatsResult:
-    tickets = await Ticket.objects() or []
-    tickets_created_today = [
-        t for t in tickets if start_time <= t.created_at < end_time
-    ]
+    created_in_range = in_range(Ticket.created_at, start_time, end_time)
+    closed_in_range = in_range(Ticket.closed_at, start_time, end_time)
+    assigned_in_range = in_range(Ticket.assigned_at, start_time, end_time)
+    hang_minutes = minutes_between(Ticket.assigned_at, Ticket.created_at)
+    resolution_minutes = minutes_between(Ticket.closed_at, Ticket.created_at)
 
-    helpers = await User.objects().where(User.helper.eq(True))
-    leaderboard_data = []
-    for user in helpers:
-        # FIXME: We should move this query outside of the loop for performance!
-        closed_tickets = await Ticket.objects().where(
-            (Ticket.closed_by == user.id)
-            & (Ticket.closed_at >= start_time)
-            & (Ticket.closed_at < end_time)
-        )
-        daily_closed_count = len(closed_tickets)
-        if daily_closed_count > 0:
-            leaderboard_data.append({"user": user, "count": daily_closed_count})
-    helpers_leaderboard = sorted(
-        leaderboard_data,
-        key=lambda data: data["count"],
-        reverse=True,
+    closed_today = (
+        (Ticket.status == TicketStatus.CLOSED)
+        & Ticket.closed_at.is_not_null()
+        & closed_in_range
     )
 
-    new_tickets_total = len(tickets_created_today)
-    new_tickets_now_closed = len(
-        [t for t in tickets_created_today if t.status == TicketStatus.CLOSED]
+    rows = await Ticket.select(
+        count_if(created_in_range, "new_tickets_total"),
+        count_if(
+            created_in_range & (Ticket.status == TicketStatus.CLOSED),
+            "new_tickets_now_closed",
+        ),
+        count_if(
+            created_in_range & (Ticket.status == TicketStatus.OPEN),
+            "new_tickets_still_open",
+        ),
+        count_if(
+            created_in_range & (Ticket.status == TicketStatus.IN_PROGRESS),
+            "new_tickets_in_progress",
+        ),
+        count_if(closed_today, "closed_today"),
+        count_if(
+            closed_today & created_in_range,
+            "closed_today_from_today",
+        ),
+        count_if(
+            Ticket.assigned_at.is_not_null()
+            & assigned_in_range
+            & (Ticket.status == TicketStatus.IN_PROGRESS),
+            "assigned_today_in_progress",
+        ),
+        avg_if(
+            hang_minutes,
+            created_in_range
+            & (Ticket.status != TicketStatus.CLOSED)
+            & Ticket.assigned_at.is_not_null(),
+            "mean_hang_time_minutes_unresolved",
+        ),
+        avg_if(
+            hang_minutes,
+            created_in_range & Ticket.assigned_at.is_not_null(),
+            "mean_hang_time_minutes_all",
+        ),
+        avg_if(
+            resolution_minutes,
+            created_in_range & Ticket.closed_at.is_not_null(),
+            "mean_resolution_time_minutes",
+        ),
     )
-    new_tickets_still_open = len(
-        [t for t in tickets_created_today if t.status == TicketStatus.OPEN]
-    )
-    new_tickets_in_progress = len(
-        [t for t in tickets_created_today if t.status == TicketStatus.IN_PROGRESS]
-    )
-    tickets_closed_today = [
-        t
-        for t in tickets
-        if t.status == TicketStatus.CLOSED
-        and t.closed_at
-        and start_time <= t.closed_at < end_time
-    ]
-    closed_today = len(tickets_closed_today)
-    closed_today_from_today = len(
-        [t for t in tickets_closed_today if start_time <= t.created_at < end_time]
-    )
-    assigned_today_in_progress = len(
-        [
-            t
-            for t in tickets
-            if t.assigned_at
-            and start_time <= t.assigned_at < end_time
-            and t.status == TicketStatus.IN_PROGRESS
-        ]
-    )
+    daily = rows[0]
 
-    hang_times_current = calculate_hang_times(
-        tickets_created_today, include_closed_tickets=False
-    )
-    hang_times_all = calculate_hang_times(
-        tickets_created_today, include_closed_tickets=True
-    )
-    resolution_times = calculate_resolution_times(tickets_created_today)
-    hang_time_current = fmean(hang_times_current) if hang_times_current else None
-    hang_time_all = fmean(hang_times_all) if hang_times_all else None
-    resolution_time = fmean(resolution_times) if resolution_times else None
+    leaderboard = await helpers_leaderboard(closed_in_range)
 
     return DailyStatsResult(
-        closed_today=closed_today,
-        closed_today_from_today=closed_today_from_today,
-        assigned_today_in_progress=assigned_today_in_progress,
-        helpers_leaderboard=helpers_leaderboard,
-        new_tickets_total=new_tickets_total,
-        new_tickets_now_closed=new_tickets_now_closed,
-        new_tickets_in_progress=new_tickets_in_progress,
-        new_tickets_still_open=new_tickets_still_open,
-        mean_hang_time_minutes_unresolved=hang_time_current,
-        mean_hang_time_minutes_all=hang_time_all,
-        mean_resolution_time_minutes=resolution_time,
+        closed_today=int(daily["closed_today"]),
+        closed_today_from_today=int(daily["closed_today_from_today"]),
+        assigned_today_in_progress=int(daily["assigned_today_in_progress"]),
+        helpers_leaderboard=leaderboard,
+        new_tickets_total=int(daily["new_tickets_total"]),
+        new_tickets_now_closed=int(daily["new_tickets_now_closed"]),
+        new_tickets_in_progress=int(daily["new_tickets_in_progress"]),
+        new_tickets_still_open=int(daily["new_tickets_still_open"]),
+        mean_hang_time_minutes_unresolved=daily["mean_hang_time_minutes_unresolved"],
+        mean_hang_time_minutes_all=daily["mean_hang_time_minutes_all"],
+        mean_resolution_time_minutes=daily["mean_resolution_time_minutes"],
     )
